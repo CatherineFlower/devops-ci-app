@@ -97,3 +97,30 @@ jobs:
         run: |
           docker push "${IMAGE_NAME}:${GITHUB_SHA}"
           docker push "${IMAGE_NAME}:latest"
+  deploy:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, devops-vm]
+    permissions:
+      contents: read
+    concurrency:
+      group: deploy-devops-vm
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Deploy with Ansible
+        working-directory: ansible
+        run: ansible-playbook site.yml -e "app_tag=$GITHUB_SHA"
+      - name: Check through Nginx
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18091:127.0.0.1:80 devops &
+          tunnel=$!
+          trap 'kill "$tunnel" 2>/dev/null || true' EXIT
+          sleep 2
+          kill -0 "$tunnel"
+          curl --fail --silent --show-error --max-time 15 -H 'Host: ci-app.devops.local' http://127.0.0.1:18091/health
